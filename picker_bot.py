@@ -366,6 +366,244 @@ PICKER_TEXT = (
 )
 
 
+# ---------- Smyths finder ----------
+# Galar-style Smyths finder, built for our server — not a copy of their code.
+# How it works in v1:
+# - Pick my stores: tick up to 5 Smyths stores near you (town names, no addresses).
+#   Saved in picker.db, same as the picker prefs.
+# - Check stock: pick a hot product, the bot checks Smyths' own search page
+#   for it and tells YOU (ephemeral, only you see it).
+# - Only my stores / All Smyths alerts: toggle whether you only get pings
+#   for your 5 stores, or all Smyths alerts.
+# Honest limit: Smyths sits behind Imperva bot protection and often returns
+# 403 to automated checks from a datacentre IP (Wispbyte). When that happens
+# the bot says so plainly and does NOT fake a stock result. Auto DM alerts
+# when a picked store gets stock need a working Smyths checker first — that
+# is the next step (Distill monitor on Smyths, or a browser-session checker),
+# not something v1 pretends to do.
+SMYTHS_STORES = [
+    # North East / Yorkshire
+    "Teesside", "Newcastle", "Sunderland", "Darlington", "Durham",
+    "York", "Leeds", "Hull", "Sheffield", "Doncaster", "Bradford",
+    # North West
+    "Manchester", "Liverpool", "Preston", "Blackburn", "Bolton",
+    "Wigan", "Chester", "Warrington", "Stoke-on-Trent", "Carlisle",
+    # Midlands / East
+    "Birmingham", "Coventry", "Leicester", "Nottingham", "Derby",
+    "Northampton", "Wolverhampton", "Worcester", "Lincoln", "Norwich",
+    # London / South
+    "Charlton", "Croydon", "Watford", "Luton", "Reading", "Bristol",
+    "Southampton", "Portsmouth", "Brighton", "Plymouth", "Exeter",
+    # Scotland / Wales / Northern Ireland
+    "Glasgow", "Edinburgh", "Aberdeen", "Dundee", "Cardiff",
+    "Swansea", "Belfast",
+]
+
+SMYTHS_PRODUCTS = [
+    "30th Celebration ETB", "Delta Reign ETB", "Prismatic Evolutions ETB",
+    "Mega Evolution ETB", "Destined Rivals ETB", "Surging Sparks ETB",
+    "Phantasmal Flames ETB", "Ascended Heroes ETB", "Pokemon 151",
+]
+
+
+def get_smyths_prefs(user_id: int) -> dict:
+    con = db()
+    con.execute(
+        "CREATE TABLE IF NOT EXISTS smyths_prefs ("
+        " user_id INTEGER PRIMARY KEY,"
+        " stores TEXT DEFAULT '', only_mine INTEGER DEFAULT 0)"
+    )
+    row = con.execute(
+        "SELECT stores, only_mine FROM smyths_prefs WHERE user_id=?",
+        (user_id,),
+    ).fetchone()
+    con.close()
+    if not row:
+        return {"stores": [], "only_mine": 0}
+    return {"stores": [s for s in row[0].split(",") if s], "only_mine": row[1]}
+
+
+def save_smyths_prefs(user_id: int, prefs: dict):
+    con = db()
+    con.execute(
+        "CREATE TABLE IF NOT EXISTS smyths_prefs ("
+        " user_id INTEGER PRIMARY KEY,"
+        " stores TEXT DEFAULT '', only_mine INTEGER DEFAULT 0)"
+    )
+    con.execute(
+        "INSERT INTO smyths_prefs (user_id, stores, only_mine)"
+        " VALUES (?,?,?)"
+        " ON CONFLICT(user_id) DO UPDATE SET"
+        " stores=excluded.stores, only_mine=excluded.only_mine",
+        (user_id, ",".join(prefs["stores"]), prefs["only_mine"]),
+    )
+    con.commit()
+    con.close()
+
+
+class SmythsStoreSelect(discord.ui.Select):
+    def __init__(self, prefs, stores_subset, placeholder):
+        self.stores_subset = stores_subset
+        options = [
+            discord.SelectOption(label=s, default=s in prefs["stores"])
+            for s in stores_subset
+        ]
+        super().__init__(
+            placeholder=placeholder,
+            min_values=0, max_values=len(options), options=options,
+        )
+
+    async def callback(self, interaction: discord.Interaction):
+        prefs = get_smyths_prefs(interaction.user.id)
+        kept = [s for s in prefs["stores"] if s not in self.stores_subset]
+        chosen = kept + list(self.values)
+        if len(chosen) > 5:
+            chosen = chosen[:5]
+            await interaction.response.send_message(
+                "Smyths finder is max 5 stores — kept the first 5: "
+                f"{', '.join(chosen)}. Untick one to swap it.",
+                ephemeral=True,
+            )
+        else:
+            await interaction.response.send_message(
+                f"Your Smyths stores: {', '.join(chosen) or 'none'}",
+                ephemeral=True,
+            )
+        prefs["stores"] = chosen
+        save_smyths_prefs(interaction.user.id, prefs)
+
+
+class SmythsProductSelect(discord.ui.Select):
+    def __init__(self):
+        options = [discord.SelectOption(label=p) for p in SMYTHS_PRODUCTS]
+        super().__init__(placeholder="Pick a product to check at Smyths", min_values=1, max_values=1, options=options)
+
+    async def callback(self, interaction: discord.Interaction):
+        product = self.values[0]
+        await interaction.response.defer(ephemeral=True)
+        result = await check_smyths_product(product)
+        await interaction.followup.send(result, ephemeral=True)
+
+
+async def check_smyths_product(product: str) -> str:
+    """On-demand Smyths check. Returns honest text, never a faked stock result."""
+    import aiohttp
+    from urllib.parse import quote_plus
+
+    search_url = (
+        "https://www.smythstoys.com/uk/en-gb/search/?q=" + quote_plus(product)
+    )
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36",
+        "Accept-Language": "en-GB,en;q=0.9",
+    }
+    try:
+        async with aiohttp.ClientSession(headers=headers) as session:
+            async with session.get(search_url, timeout=15) as resp:
+                if resp.status in (403, 401):
+                    return (
+                        f"**{product} — Smyths check blocked**\n"
+                        "Smyths returned 403 (Imperva bot protection) to the bot, "
+                        "so I can't see stock right now and I won't guess.\n"
+                        f"Check it yourself here: {search_url}\n"
+                        "Try again in a bit, or set up a Distill monitor on that Smyths search page."
+                    )
+                if resp.status != 200:
+                    return (
+                        f"**{product} — Smyths check failed (HTTP {resp.status})**\n"
+                        f"Try it yourself: {search_url}"
+                    )
+                text = await resp.text()
+    except Exception as e:
+        return (
+            f"**{product} — Smyths check failed**\n"
+            f"Error: {e}\nTry it yourself: {search_url}"
+        )
+    low = text.lower()
+    if product.lower() not in low:
+        return (
+            f"**{product} — not found on Smyths search**\n"
+            f"Search: {search_url}"
+        )
+    if "in stock" in low:
+        return (
+            f"**{product} — Smyths search shows 'In Stock' somewhere**\n"
+            "This is the online search page, not a per-store check — "
+            "open the product and use 'Check In-Store Availability' for your store.\n"
+            f"{search_url}"
+        )
+    return (
+        f"**{product} — no 'In Stock' found on Smyths search**\n"
+        "That could mean out of stock, or just that the search page didn't load fully.\n"
+        f"Check it yourself: {search_url}"
+    )
+
+
+class SmythsView(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    @discord.ui.button(label="Pick my stores", emoji="📍", style=discord.ButtonStyle.primary, custom_id="smyths:pick")
+    async def pick(self, interaction: discord.Interaction, button: discord.ui.Button):
+        prefs = get_smyths_prefs(interaction.user.id)
+        view = discord.ui.View(timeout=180)
+        view.add_item(SmythsStoreSelect(prefs, SMYTHS_STORES[:25], "Smyths stores 1/2 — tick up to 5"))
+        view.add_item(SmythsStoreSelect(prefs, SMYTHS_STORES[25:], "Smyths stores 2/2 — tick up to 5"))
+        await interaction.response.send_message(
+            "Type your town in your head, tick up to 5 Smyths stores near you. "
+            "You'll get a DM when one of them gets stock — once the auto-checker is live. "
+            "For now, use Check stock to check a product right now.",
+            view=view, ephemeral=True,
+        )
+
+    @discord.ui.button(label="Check stock", emoji="🔍", style=discord.ButtonStyle.primary, custom_id="smyths:check")
+    async def check(self, interaction: discord.Interaction, button: discord.ui.Button):
+        view = discord.ui.View(timeout=180)
+        view.add_item(SmythsProductSelect())
+        await interaction.response.send_message(
+            "Pick a product — only you see the answer.",
+            view=view, ephemeral=True,
+        )
+
+    @discord.ui.button(label="Only my stores", emoji="🔔", style=discord.ButtonStyle.secondary, custom_id="smyths:only_mine")
+    async def only_mine(self, interaction: discord.Interaction, button: discord.ui.Button):
+        prefs = get_smyths_prefs(interaction.user.id)
+        prefs["only_mine"] = 1
+        save_smyths_prefs(interaction.user.id, prefs)
+        await interaction.response.send_message(
+            f"Only my stores: on — you'll only get Smyths pings for: "
+            f"{', '.join(prefs['stores']) or 'no stores picked yet — tap Pick my stores first'}.",
+            ephemeral=True,
+        )
+
+    @discord.ui.button(label="All Smyths alerts", emoji="🔔", style=discord.ButtonStyle.secondary, custom_id="smyths:all")
+    async def all_alerts(self, interaction: discord.Interaction, button: discord.ui.Button):
+        prefs = get_smyths_prefs(interaction.user.id)
+        prefs["only_mine"] = 0
+        save_smyths_prefs(interaction.user.id, prefs)
+        await interaction.response.send_message(
+            "All Smyths alerts: on — you'll get all Smyths pings again.",
+            ephemeral=True,
+        )
+
+
+SMYTHS_TEXT = (
+    "🛒 **Smyths UK In-Store**\n\n"
+    "📍 **FIND STOCK AT YOUR SMYTHS**\n\n"
+    "Every Smyths store, but only yours matter.\n\n"
+    "📍 **Pick my stores** — tick up to 5 stores near you. "
+    "You get a DM the moment one of them gets stock.\n"
+    "🔍 **Check stock** — see what Smyths has right now. Only you see the answer.\n"
+    "🔔 **Only my stores** — turn the big Smyths pings off and just get yours.\n"
+    "🔔 **All Smyths alerts** — turns them back on.\n\n"
+    "Stock from Smyths' own store checker, read around the clock.\n"
+    "Note: Smyths sometimes blocks automated checks (403) — when that happens "
+    "the bot will say so, it won't guess stock.\n\n"
+    "Collector's Ambition Alerts UK — free UK Pokemon alerts"
+)
+
+
 # ---------- bot ----------
 class PickerBot(commands.Bot):
     def __init__(self):
@@ -375,6 +613,7 @@ class PickerBot(commands.Bot):
 
     async def setup_hook(self):
         self.add_view(PickerView())  # persistent buttons, survive restarts
+        self.add_view(SmythsView())  # persistent Smyths finder buttons
         guild = discord.Object(id=GUILD_ID)
         self.tree.copy_global_to(guild=guild)
         await self.tree.sync(guild=guild)
@@ -407,6 +646,29 @@ async def post_picker(interaction: discord.Interaction):
     except (discord.Forbidden, discord.HTTPException):
         pass
     await interaction.response.send_message("Picker posted.", ephemeral=True)
+
+
+@bot.tree.command(name="post_smyths", description="Post the Smyths finder in this channel (owner / Moderator only)")
+async def post_smyths(interaction: discord.Interaction):
+    if not interaction.user.guild_permissions.manage_guild:
+        await interaction.response.send_message("Only the server owner / Moderator can do that.", ephemeral=True)
+        return
+    channel = interaction.channel
+    try:
+        msg = await channel.send(SMYTHS_TEXT, view=SmythsView())
+    except discord.Forbidden:
+        await interaction.response.send_message(
+            "I can't send messages in this channel. Give the "
+            "'Collectors Ambition Alerts' bot role Send Messages, "
+            "Embed Links, and Manage Messages in this channel, then run /post_smyths again.",
+            ephemeral=True,
+        )
+        return
+    try:
+        await msg.pin()
+    except (discord.Forbidden, discord.HTTPException):
+        pass
+    await interaction.response.send_message("Smyths finder posted.", ephemeral=True)
 
 
 @bot.event

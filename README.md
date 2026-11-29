@@ -62,6 +62,23 @@ SELECT_ALERTS_CHANNEL_ID=   # right-click #select-alerts > Copy Channel ID, or l
    That posts the "YOUR ALERTS, YOUR WAY" message with the buttons, and pins it.
    The buttons are persistent — they keep working after a bot restart.
 
+## Smyths finder
+
+`/post_smyths` in #smyths-finder (server owner / Moderator only) posts the
+Smyths finder message, with buttons:
+- **Pick my stores** — tick up to 5 Smyths stores near you (town names)
+- **Check stock** — pick a hot product, the bot checks Smyths' search page
+  and tells only you the answer (ephemeral)
+- **Only my stores** — only get Smyths pings for your 5 stores
+- **All Smyths alerts** — get all Smyths pings again
+
+Saved in `picker.db` (`smyths_prefs` table). Honest limit: Smyths sits behind
+Imperva and often returns 403 to automated checks from a datacentre IP.
+When that happens the bot says so plainly and does not fake a stock result.
+Auto DM alerts when a picked store gets stock need a working Smyths checker
+first (Distill monitor, or a browser-session checker) — v1 is pick + on-demand
+check, not round-the-clock polling.
+
 ## How the stock bot uses this
 
 When the Pokémon alert bot posts an alert, it should ping:

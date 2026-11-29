@@ -1,0 +1,15 @@
+[Unit]
+Description=Collectors Ambition Alerts UK — Picker Bot
+After=network-online.target
+
+[Service]
+Type=simple
+User=ubuntu
+WorkingDirectory=/home/ubuntu/collectors-ambition-alerts-uk/picker-bot
+EnvironmentFile=/home/ubuntu/collectors-ambition-alerts-uk/picker-bot/.env
+ExecStart=/home/ubuntu/collectors-ambition-alerts-uk/picker-bot/.venv/bin/python picker_bot.py
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

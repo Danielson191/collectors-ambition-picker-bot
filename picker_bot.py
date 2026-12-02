@@ -38,7 +38,7 @@ if not TOKEN:
         "DISCORD_BOT_TOKEN=your_token_here"
     )
 SELECT_CHANNEL_ID = os.environ.get("SELECT_ALERTS_CHANNEL_ID") or None
-DB_PATH = Path(__file__).with_name("picker.db")
+DB_PATH = Path(os.environ.get("DATA_DIR", Path(__file__).with_name("data"))) / "picker.db"  # mounted volume, survives rebuilds
 
 SHOPS = [
     "Smyths", "Costco", "GAME", "The Entertainer", "B&M", "Waterstones", "HMV",

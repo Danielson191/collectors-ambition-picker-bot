@@ -1,0 +1,8 @@
+.env
+.env.*
+!.env.example
+.git
+data/
+picker.db
+*.bak-*
+__pycache__/

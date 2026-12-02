@@ -1,0 +1,5 @@
+.env
+data/
+picker.db
+*.bak-*
+__pycache__/
